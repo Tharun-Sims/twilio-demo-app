@@ -1,0 +1,90 @@
+services:
+  # Backend - Main FastAPI Application
+  - type: web
+    name: twilio-app
+    env: python
+    region: oregon
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python run.py
+    rootDir: backend
+    envVars:
+      - key: PORT
+        value: 8000
+      - key: DOCKER_CONTAINER
+        value: false
+      - key: ENVIRONMENT
+        value: production
+      - key: REDIS_HOST
+        fromDatabase:
+          name: twilio-redis
+          property: host
+      - key: REDIS_PORT
+        fromDatabase:
+          name: twilio-redis
+          property: port
+      - key: REDIS_PASSWORD
+        fromDatabase:
+          name: twilio-redis
+          property: password
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_PHONE_NUMBER
+        sync: false
+      - key: BASE_URL
+        sync: false
+      - key: MEDIA_STREAM_WS_URL
+        sync: false
+
+  # Backend - Media Stream WebSocket Server
+  - type: web
+    name: twilio-media-stream
+    env: python
+    region: oregon
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python media_stream_server.py
+    rootDir: backend
+    envVars:
+      - key: MEDIA_STREAM_PORT
+        value: 8765
+      - key: MEDIA_STREAM_HOST
+        value: 0.0.0.0
+      - key: DOCKER_CONTAINER
+        value: false
+      - key: REDIS_HOST
+        fromDatabase:
+          name: twilio-redis
+          property: host
+      - key: REDIS_PORT
+        fromDatabase:
+          name: twilio-redis
+          property: port
+      - key: REDIS_PASSWORD
+        fromDatabase:
+          name: twilio-redis
+          property: password
+
+  # Frontend - React Application
+  - type: web
+    name: twilio-frontend
+    env: node
+    region: oregon
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm run preview
+    rootDir: frontend
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_BASE
+        sync: false
+      - key: VITE_WS_URL
+        sync: false
+
+databases:
+  - name: twilio-redis
+    plan: starter
+    type: redis
+
