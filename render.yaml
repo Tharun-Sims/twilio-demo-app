@@ -14,18 +14,13 @@ services:
       - key: ENVIRONMENT
         value: production
       # PORT is automatically set by Render - don't override it
+      # Redis connection - set manually after creating Redis in Dashboard
       - key: REDIS_HOST
-        fromDatabase:
-          name: twilio-redis
-          property: host
+        sync: false
       - key: REDIS_PORT
-        fromDatabase:
-          name: twilio-redis
-          property: port
+        sync: false
       - key: REDIS_PASSWORD
-        fromDatabase:
-          name: twilio-redis
-          property: password
+        sync: false
       - key: TWILIO_ACCOUNT_SID
         sync: false
       - key: TWILIO_AUTH_TOKEN
@@ -56,18 +51,13 @@ services:
       - key: ENVIRONMENT
         value: production
       # PORT is automatically set by Render - use it for MEDIA_STREAM_PORT if needed
+      # Redis connection - set manually after creating Redis in Dashboard
       - key: REDIS_HOST
-        fromDatabase:
-          name: twilio-redis
-          property: host
+        sync: false
       - key: REDIS_PORT
-        fromDatabase:
-          name: twilio-redis
-          property: port
+        sync: false
       - key: REDIS_PASSWORD
-        fromDatabase:
-          name: twilio-redis
-          property: password
+        sync: false
 
   # Frontend - React Application
   - type: web
@@ -84,8 +74,7 @@ services:
       - key: VITE_WS_URL
         sync: false
 
-databases:
-  - name: twilio-redis
-    plan: starter
-    type: redis
+# Note: Redis must be created manually in Render Dashboard
+# Go to Dashboard → New → Redis, then connect it to your services
+# After creating, update REDIS_HOST, REDIS_PORT, REDIS_PASSWORD in service env vars
 
