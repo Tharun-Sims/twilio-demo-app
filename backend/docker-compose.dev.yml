@@ -1,0 +1,74 @@
+services:
+  twilio-app:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: twilio-app-dev
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - PORT=8000
+      - DOCKER_CONTAINER=true
+      - ENVIRONMENT=development
+    env_file:
+      - .env
+    volumes:
+      # Mount code for hot reload
+      - .:/app
+      # Exclude node_modules and other unnecessary files
+      - /app/__pycache__
+      - /app/.venv
+    depends_on:
+      - redis
+    restart: unless-stopped
+    networks:
+      - twilio-network
+    command: python run.py
+
+  redis:
+    image: redis:7-alpine
+    container_name: twilio-call-assistant-redis-dev
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data-dev:/data
+    restart: unless-stopped
+    networks:
+      - twilio-network
+    command: redis-server --appendonly yes
+
+  media-stream:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: twilio-call-assistant-media-stream-dev
+    command: python media_stream_server.py
+    ports:
+      - "8765:8765"
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - MEDIA_STREAM_PORT=8765
+      - MEDIA_STREAM_HOST=0.0.0.0
+      - DOCKER_CONTAINER=true
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+      - /app/__pycache__
+      - /app/.venv
+    depends_on:
+      - redis
+      - twilio-app
+    restart: unless-stopped
+    networks:
+      - twilio-network
+
+volumes:
+  redis-data-dev:
+
+networks:
+  twilio-network:
+    driver: bridge
