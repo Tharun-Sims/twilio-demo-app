@@ -51,7 +51,8 @@ media_handler = MediaStreamHandler(stt_service, ai_worker, session_manager)
 
 async def main():
     """Start the media stream WebSocket server"""
-    port = int(os.getenv('MEDIA_STREAM_PORT', 8765))
+    # Render sets PORT automatically - use it if available, otherwise use MEDIA_STREAM_PORT
+    port = int(os.getenv('PORT') or os.getenv('MEDIA_STREAM_PORT', 8765))
     host = os.getenv('MEDIA_STREAM_HOST', '0.0.0.0')
     
     logger.info(f"Starting media stream server on {host}:{port}")

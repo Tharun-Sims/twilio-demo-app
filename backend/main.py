@@ -386,10 +386,12 @@ async def media_stream_ws():
 if __name__ == '__main__':
     import uvicorn
     port = int(os.getenv('PORT', 8000))
+    # Disable reload in production
+    reload = os.getenv('ENVIRONMENT', 'development') == 'development'
     uvicorn.run(
         "main:socketio_app",
         host='0.0.0.0',
         port=port,
-        reload=True,
+        reload=reload,
         log_level="info"
     )

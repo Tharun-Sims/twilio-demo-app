@@ -9,12 +9,11 @@ services:
     startCommand: python run.py
     rootDir: backend
     envVars:
-      - key: PORT
-        value: 8000
       - key: DOCKER_CONTAINER
         value: false
       - key: ENVIRONMENT
         value: production
+      # PORT is automatically set by Render - don't override it
       - key: REDIS_HOST
         fromDatabase:
           name: twilio-redis
@@ -54,6 +53,9 @@ services:
         value: 0.0.0.0
       - key: DOCKER_CONTAINER
         value: false
+      - key: ENVIRONMENT
+        value: production
+      # PORT is automatically set by Render - use it for MEDIA_STREAM_PORT if needed
       - key: REDIS_HOST
         fromDatabase:
           name: twilio-redis
@@ -70,13 +72,12 @@ services:
   # Frontend - React Application
   - type: web
     name: twilio-frontend
-    env: node
+    env: static
     region: oregon
     plan: starter
     buildCommand: npm install && npm run build
-    startCommand: npm run preview
-    rootDir: frontend
     staticPublishPath: ./dist
+    rootDir: frontend
     envVars:
       - key: VITE_API_BASE
         sync: false
