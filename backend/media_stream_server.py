@@ -7,9 +7,18 @@ import logging
 import os
 import sys
 
-# Handle imports for both local and Docker environments
+# Handle imports for different environments
+# In Docker: files are in /app/, so use direct imports
+# On Render/Cloud: rootDir is backend/, so use direct imports
+# Locally: files are in backend/, so need parent directory in path
 if os.path.exists('/.dockerenv') or os.environ.get('DOCKER_CONTAINER') == 'true':
     # Running in Docker - imports are direct
+    from services.media_stream_handler import MediaStreamHandler
+    from services.stt_service import STTService
+    from services.ai_worker import AIWorker
+    from services.session_manager import SessionManager
+elif os.environ.get('RENDER') is not None or os.environ.get('RAILWAY_ENVIRONMENT') is not None:
+    # Running on Render/Railway with rootDir=backend - imports are direct
     from services.media_stream_handler import MediaStreamHandler
     from services.stt_service import STTService
     from services.ai_worker import AIWorker
