@@ -33,19 +33,22 @@ class MediaStreamHandler:
                     event_type = data.get('event')
                     
                     if event_type == 'connected':
-                        logger.info(f"Media stream connected: {data}")
+                        logger.info(f"✅ Media stream connected: {data}")
                         # Send acknowledgment
                         await websocket.send(json.dumps({'event': 'connected'}))
                     
                     elif event_type == 'start':
                         call_sid = data.get('start', {}).get('callSid')
                         stream_sid = data.get('start', {}).get('streamSid')
-                        logger.info(f"Media stream started: call_sid={call_sid}, stream_sid={stream_sid}")
+                        logger.info(f"✅ Media stream started: call_sid={call_sid}, stream_sid={stream_sid}")
                         
                         if call_sid:
                             self.active_streams[call_sid] = websocket
                             # Initialize STT stream
                             self.stt_service.start_stream(call_sid, self._on_transcript)
+                            logger.info(f"✅ STT stream initialized for {call_sid}")
+                        else:
+                            logger.error(f"❌ No call_sid in start event: {data}")
                     
                     elif event_type == 'media':
                         # Process audio payload
@@ -55,6 +58,10 @@ class MediaStreamHandler:
                             audio_data = base64.b64decode(payload)
                             # Send to STT service
                             self.stt_service.process_audio(call_sid, audio_data)
+                        elif not call_sid:
+                            logger.warning(f"⚠️ Received media event but no call_sid set yet")
+                        elif not payload:
+                            logger.warning(f"⚠️ Received media event but no payload for {call_sid}")
                     
                     elif event_type == 'stop':
                         logger.info(f"Media stream stopped: call_sid={call_sid}")

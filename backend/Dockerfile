@@ -19,8 +19,13 @@ RUN apt-get update && apt-get install -y \
 # Copy requirements first for better caching
 COPY requirements.txt .
 
+# Upgrade pip, setuptools, and wheel to latest versions
+RUN pip install --upgrade pip setuptools wheel
+
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+# Use --upgrade to ensure we get the latest compatible versions
+# This helps resolve hash mismatches from package updates on PyPI
+RUN pip install --no-cache-dir --upgrade -r requirements.txt
 
 # Copy application code
 COPY . .

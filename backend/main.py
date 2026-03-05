@@ -36,7 +36,7 @@ else:
     from backend.services.stt_service import STTService
     from backend.services.ai_worker import AIWorker
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -128,6 +128,49 @@ call_orchestrator = CallOrchestrator(session_manager)
 stt_service = STTService()
 ai_worker = AIWorker()
 media_stream_handler = MediaStreamHandler(stt_service, ai_worker, session_manager)
+
+# Subscribe to Redis pub/sub for transcript messages from media stream server
+if redis_client:
+    import json
+    import threading
+    
+    def listen_to_transcripts():
+        """Listen to Redis pub/sub for transcript messages from media stream server"""
+        pubsub = redis_client.pubsub()
+        pubsub.subscribe('transcript:message')
+        logger.info("Subscribed to Redis channel 'transcript:message' for transcript broadcasts")
+        
+        for message in pubsub.listen():
+            if message['type'] == 'message':
+                try:
+                    transcript_event = json.loads(message['data'])
+                    call_sid = transcript_event.get('call_sid')
+                    msg = transcript_event.get('message')
+                    
+                    if call_sid and msg:
+                        # Broadcast via Socket.IO
+                        import asyncio
+                        async def _broadcast():
+                            await sio.emit('transcript:message', transcript_event)
+                            await sio.emit('transcript:message', transcript_event, room=call_sid)
+                            logger.debug(f"Broadcasted transcript from Redis for {call_sid}: {msg.get('text', '')[:50]}")
+                        
+                        # Run in event loop
+                        try:
+                            loop = asyncio.get_event_loop()
+                            if loop.is_running():
+                                asyncio.create_task(_broadcast())
+                            else:
+                                loop.run_until_complete(_broadcast())
+                        except RuntimeError:
+                            asyncio.run(_broadcast())
+                except Exception as e:
+                    logger.error(f"Error processing transcript message from Redis: {e}", exc_info=True)
+    
+    # Start Redis listener in background thread
+    transcript_listener = threading.Thread(target=listen_to_transcripts, daemon=True)
+    transcript_listener.start()
+    logger.info("Started Redis pub/sub listener for transcript messages")
 
 # Pydantic models for request/response
 class QueryRequest(BaseModel):
@@ -242,11 +285,19 @@ async def handle_incoming_call(request: Request):
     """
     Handle incoming call from Twilio
     Twilio sends POST requests with application/x-www-form-urlencoded content type
+    
+    IMPORTANT: This webhook must be configured in Twilio Console:
+    - Go to Phone Numbers → Manage → Active Numbers
+    - Click your Twilio number
+    - Under "Voice & Fax", set "A CALL COMES IN" to: {BASE_URL}/webhook/call/incoming
+    - HTTP Method: POST
     """
     try:
         logger.info(f"=== WEBHOOK ENDPOINT HIT: /webhook/call/incoming ===")
         logger.info(f"Content-Type: {request.headers.get('content-type', 'not set')}")
         logger.info(f"User-Agent: {request.headers.get('user-agent', 'not set')}")
+        logger.info(f"Request URL: {request.url}")
+        logger.info(f"Client IP: {request.client.host if request.client else 'unknown'}")
         
         # Twilio sends form data, not JSON
         form_data = await request.form()
@@ -263,6 +314,7 @@ async def handle_incoming_call(request: Request):
         if not call_sid:
             logger.error("No CallSid in webhook request!")
             logger.error(f"Full form data: {form_dict}")
+            logger.error("This might indicate the request is not from Twilio or webhook is misconfigured")
             # Return valid TwiML even if CallSid is missing (Twilio expects XML response)
             try:
                 from twilio.twiml.voice_response import VoiceResponse
@@ -278,29 +330,66 @@ async def handle_incoming_call(request: Request):
         logger.info(f"=== INCOMING CALL WEBHOOK ===")
         logger.info(f"CallSid: {call_sid}, From: {from_number}, To: {to_number}, Status: {call_status}")
         
-        # Create session
+        # Check if session already exists (prevent duplicate creation from webhook retries)
+        existing_session = session_manager.get_session(call_sid)
+        if existing_session:
+            logger.info(f"⚠️ Session {call_sid} already exists, skipping creation (webhook retry)")
+            # Still return TwiML for the call
+            twiml = call_orchestrator.generate_twiml_for_call(call_sid, from_number)
+            if not twiml:
+                logger.error(f"Failed to generate TwiML for existing call {call_sid}")
+                raise HTTPException(status_code=500, detail="Failed to generate TwiML")
+            # Log the FULL TwiML XML being returned to Twilio
+            logger.info(f"=== TWIML XML FOR EXISTING SESSION ===")
+            logger.info(f"Full TwiML XML:\n{twiml}")
+            logger.info(f"=== END OF TWIML XML ===")
+            return Response(content=twiml, media_type="application/xml")
+        
+        # Create session (idempotent - won't create if exists)
         session = call_orchestrator.handle_incoming_call(
             call_sid=call_sid,
             from_number=from_number,
             to_number=to_number
         )
         
-        logger.info(f"Session created: {session.get('call_sid')}, Status: {session.get('status')}")
+        if not session:
+            logger.error(f"Failed to create session for call {call_sid}")
+            raise HTTPException(status_code=500, detail="Failed to create session")
+        
+        logger.info(f"✅ Session created: {session.get('call_sid')}, Status: {session.get('status')}")
+        logger.info(f"✅ Session should be broadcasted via WebSocket 'session:new' event")
         
         # Generate TwiML to create conference and media stream
         twiml = call_orchestrator.generate_twiml_for_call(call_sid, from_number)
         
-        logger.info(f"Returning TwiML response (length: {len(twiml)})")
+        if not twiml:
+            logger.error(f"Failed to generate TwiML for call {call_sid}")
+            raise HTTPException(status_code=500, detail="Failed to generate TwiML")
+        
+        # Log the FULL TwiML XML that will be sent to Twilio
+        logger.info(f"=== TWIML XML BEING SENT TO TWILIO ===")
+        logger.info(f"TwiML length: {len(twiml)} characters")
+        logger.info(f"Full TwiML XML:\n{twiml}")
+        logger.info(f"=== END OF TWIML XML ===")
+        
+        # Return TwiML as HTTP response body
+        # Twilio reads this response body to get instructions
         return Response(content=twiml, media_type="application/xml")
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error handling incoming call: {e}", exc_info=True)
         # Return valid TwiML even on error (Twilio expects XML)
+        try:
         from twilio.twiml.voice_response import VoiceResponse
         response = VoiceResponse()
         response.say("An error occurred processing your call")
         return Response(content=str(response), media_type="application/xml")
+        except ImportError:
+            return Response(
+                content='<?xml version="1.0" encoding="UTF-8"?><Response><Say>An error occurred processing your call</Say></Response>',
+                media_type="application/xml"
+            )
 
 
 @app.post("/webhook/call/status", response_model=StatusResponse, tags=["Webhooks"])
@@ -345,15 +434,79 @@ async def handle_conference_event(request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/webhook/call/continue", tags=["Webhooks"])
+async def handle_call_continue(request: Request):
+    """Keep call active for continuous transcription"""
+    try:
+        from twilio.twiml.voice_response import VoiceResponse
+        form_data = await request.form()
+        call_sid = form_data.get('callSid') or form_data.get('CallSid')
+        
+        response = VoiceResponse()
+        # Keep gathering speech to continue transcription
+        gather = response.gather(
+            input='speech',
+            timeout=30,
+            action=f"{os.getenv('BASE_URL', '').rstrip('/')}/webhook/call/continue" if os.getenv('BASE_URL') else None,
+            method='POST'
+        )
+        gather.say("Please continue speaking. Your call is being transcribed.", voice='alice')
+        
+        # If gather completes, say goodbye
+        response.say("Thank you for your call. The transcription is available in your dashboard. Goodbye.", voice='alice')
+        
+        return Response(content=str(response), media_type="application/xml")
+    except Exception as e:
+        logger.error(f"Error in call continue: {e}", exc_info=True)
+        from twilio.twiml.voice_response import VoiceResponse
+        response = VoiceResponse()
+        response.say("Thank you for calling. Goodbye.", voice='alice')
+        return Response(content=str(response), media_type="application/xml")
+
+
+@app.post("/webhook/gather", tags=["Webhooks"])
+async def handle_gather(request: Request):
+    """Handle speech input from Gather"""
+    try:
+        from twilio.twiml.voice_response import VoiceResponse
+        form_data = await request.form()
+        speech_result = form_data.get('SpeechResult', '')
+        call_sid = form_data.get('CallSid')
+        
+        logger.info(f"Gather speech result for {call_sid}: {speech_result[:50]}")
+        
+        # Continue gathering to keep call active
+        response = VoiceResponse()
+        gather = response.gather(
+            input='speech',
+            timeout=30,
+            action=f"{os.getenv('BASE_URL', '').rstrip('/')}/webhook/gather" if os.getenv('BASE_URL') else None,
+            method='POST'
+        )
+        gather.say("Please continue speaking.", voice='alice')
+        
+        response.say("Thank you for your call. Goodbye.", voice='alice')
+        
+        return Response(content=str(response), media_type="application/xml")
+    except Exception as e:
+        logger.error(f"Error in gather handler: {e}", exc_info=True)
+        from twilio.twiml.voice_response import VoiceResponse
+        response = VoiceResponse()
+        response.say("Thank you for calling. Goodbye.", voice='alice')
+        return Response(content=str(response), media_type="application/xml")
+
+
 # Socket.IO event handlers
 @sio.event
 async def connect(sid, environ):
     """Handle Socket.IO connection"""
     try:
-        logger.info(f"Client connected: {sid}")
+        client_ip = environ.get('REMOTE_ADDR', 'unknown')
+        logger.info(f"✅ WebSocket client connected: {sid} from {client_ip}")
         await sio.emit('connected', {'message': 'Connected to server'}, room=sid)
+        logger.info(f"✅ Sent 'connected' event to client {sid}")
     except Exception as e:
-        logger.error(f"Error in connect handler: {e}")
+        logger.error(f"Error in connect handler: {e}", exc_info=True)
 
 
 @sio.event
@@ -380,15 +533,83 @@ async def session_leave(sid, data):
         logger.info(f"Client {sid} left session {call_sid}")
 
 
-# Media Stream WebSocket endpoint (separate from Socket.IO)
-# Note: The actual media stream server runs separately on port 8765
-# This endpoint is just a placeholder - Twilio should connect to MEDIA_STREAM_WS_URL
-@app.get("/ws/media-stream", tags=["Webhooks"])
-async def media_stream_ws():
-    """WebSocket endpoint for Twilio Media Stream"""
-    # This will be handled by a separate WebSocket server
-    # See media_stream_server.py
-    raise HTTPException(status_code=400, detail="Use WebSocket connection")
+# Media Stream WebSocket endpoint for Twilio Media Streams
+# This integrates the media stream handler into the main FastAPI app
+# CRITICAL: This must be accessible at wss://BASE_URL/ws/media-stream
+@app.websocket("/ws/media-stream")
+async def media_stream_websocket(websocket: WebSocket):
+    """
+    WebSocket endpoint for Twilio Media Streams
+    Twilio connects here to stream audio for real-time transcription
+    
+    This is the CRITICAL endpoint that receives audio from Twilio calls.
+    Without this working, transcription will not work.
+    """
+    await websocket.accept()
+    logger.info("✅ Media stream WebSocket connection accepted from Twilio")
+    
+    call_sid = None
+    stream_sid = None
+    
+    try:
+        while True:
+            # Receive message from Twilio
+            message = await websocket.receive_text()
+            
+            try:
+                import json
+                import base64
+                data = json.loads(message)
+                event_type = data.get('event')
+                
+                if event_type == 'connected':
+                    logger.info(f"✅ Media stream 'connected' event received: {data}")
+                    # Send acknowledgment back to Twilio
+                    await websocket.send_text(json.dumps({'event': 'connected'}))
+                
+                elif event_type == 'start':
+                    call_sid = data.get('start', {}).get('callSid')
+                    stream_sid = data.get('start', {}).get('streamSid')
+                    logger.info(f"✅ Media stream 'start' event: call_sid={call_sid}, stream_sid={stream_sid}")
+                    
+                    if call_sid:
+                        # Initialize STT stream with callback
+                        media_stream_handler.stt_service.start_stream(call_sid, media_stream_handler._on_transcript)
+                        logger.info(f"✅ STT stream initialized for {call_sid}")
+                    else:
+                        logger.error(f"❌ No call_sid in start event: {data}")
+                
+                elif event_type == 'media':
+                    # Process audio payload - THIS IS WHERE TRANSCRIPTION HAPPENS
+                    payload = data.get('media', {}).get('payload')
+                    if payload and call_sid:
+                        # Decode base64 audio (Twilio sends μ-law encoded audio)
+                        audio_data = base64.b64decode(payload)
+                        # Send to STT service for transcription
+                        media_stream_handler.stt_service.process_audio(call_sid, audio_data)
+                    elif not call_sid:
+                        logger.warning(f"⚠️ Received media event but no call_sid set yet")
+                    elif not payload:
+                        logger.warning(f"⚠️ Received media event but no payload for {call_sid}")
+                
+                elif event_type == 'stop':
+                    logger.info(f"✅ Media stream 'stop' event: call_sid={call_sid}")
+                    if call_sid:
+                        media_stream_handler.stt_service.stop_stream(call_sid)
+            
+            except json.JSONDecodeError as e:
+                logger.warning(f"Invalid JSON in media stream: {message[:100]}... Error: {e}")
+            except Exception as e:
+                logger.error(f"Error processing media stream message: {e}", exc_info=True)
+    
+    except WebSocketDisconnect:
+        logger.info(f"Media stream WebSocket disconnected: call_sid={call_sid}")
+    except Exception as e:
+        logger.error(f"Error in media stream WebSocket: {e}", exc_info=True)
+    finally:
+        if call_sid:
+            logger.info(f"Cleaning up STT stream for {call_sid}")
+            media_stream_handler.stt_service.stop_stream(call_sid)
 
 
 if __name__ == '__main__':

@@ -5,8 +5,9 @@ import TranscriptView from '../components/TranscriptView'
 import { CallSession, TranscriptMessage, AISuggestion } from '../types'
 import './CallSessions.css'
 
+// Use single base URL for both API and WebSocket
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || 'http://localhost:8000'
-const WS_URL = (import.meta as any).env?.VITE_WS_URL || 'http://localhost:8000'
+const WS_URL = API_BASE // WebSocket uses same base URL
 
 function CallSessions() {
   const [sessions, setSessions] = useState<CallSession[]>([])
@@ -17,44 +18,56 @@ function CallSessions() {
   useEffect(() => {
     // Initialize WebSocket connection
     const newSocket = io(WS_URL, {
-      transports: ['websocket'],
+      transports: ['websocket', 'polling'], // Fallback to polling if websocket fails
       reconnection: true,
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1000,
     })
 
     newSocket.on('connect', () => {
-      console.log('Connected to WebSocket server')
+      console.log('✅ Connected to WebSocket server')
       setIsConnected(true)
     })
 
-    newSocket.on('disconnect', () => {
-      console.log('Disconnected from WebSocket server')
+    newSocket.on('disconnect', (reason) => {
+      console.log('❌ Disconnected from WebSocket server:', reason)
       setIsConnected(false)
     })
 
-    // Listen for new sessions (when a call comes in)
+    newSocket.on('connect_error', (error) => {
+      console.error('❌ WebSocket connection error:', error)
+      setIsConnected(false)
+    })
+
+    // Listen for new sessions (when a call comes in) - REAL-TIME via WebSocket
     newSocket.on('session:new', (data: CallSession) => {
-      console.log('New session received:', data)
+      console.log('📞 New session received via WebSocket:', data.call_sid)
       setSessions((prev) => {
-        // Check if session already exists
+        // Check if session already exists (prevent duplicates)
         const existing = prev.find((s) => s.call_sid === data.call_sid)
         if (!existing) {
           // Add new session at the top
+          console.log('➕ Adding new session to list:', data.call_sid)
           return [data, ...prev]
         }
+        console.log('⚠️ Session already exists, skipping duplicate:', data.call_sid)
         return prev
       })
     })
 
-    // Listen for session updates
+    // Listen for session updates - REAL-TIME via WebSocket
     newSocket.on('session:update', (data: CallSession) => {
-      console.log('Session update received:', data)
+      console.log('🔄 Session update received via WebSocket:', data.call_sid)
       setSessions((prev) => {
         const existing = prev.find((s) => s.call_sid === data.call_sid)
         if (existing) {
+          // Update existing session
           return prev.map((s) => (s.call_sid === data.call_sid ? data : s))
         }
-        // If session doesn't exist, add it (fallback)
-        return [data, ...prev]
+        // Don't add new sessions here - only session:new should do that
+        // This prevents duplicates when refreshing
+        console.log('⚠️ Session update for unknown session, ignoring:', data.call_sid)
+        return prev
       })
 
       // Update selected session if it's the one being updated
@@ -63,9 +76,9 @@ function CallSessions() {
       }
     })
 
-    // Listen for new transcripts (real-time streaming)
+    // Listen for new transcripts (real-time streaming via WebSocket)
     newSocket.on('transcript:message', (data: { call_sid: string; message: TranscriptMessage }) => {
-      console.log('Transcript message received:', data)
+      console.log('💬 Transcript message received via WebSocket:', data.call_sid, data.message.text?.substring(0, 50))
       
       // Update the session in the list (even if not selected)
       setSessions((prev) => {
@@ -128,20 +141,30 @@ function CallSessions() {
 
     setSocket(newSocket)
 
-    // Fetch initial sessions
+    // Fetch initial sessions ONLY on mount (not on every render)
+    // WebSocket will handle real-time updates
     fetchSessions()
 
     return () => {
+      console.log('Cleaning up WebSocket connection')
       newSocket.close()
     }
-  }, [])
+  }, []) // Empty dependency array - only run once on mount
 
   const fetchSessions = async () => {
     try {
       const response = await fetch(`${API_BASE}/api/sessions`)
       if (response.ok) {
         const data = await response.json()
-        setSessions(data.sessions || [])
+        // Deduplicate sessions by call_sid before setting
+        const uniqueSessions = (data.sessions || []).reduce((acc: CallSession[], session: CallSession) => {
+          if (!acc.find(s => s.call_sid === session.call_sid)) {
+            acc.push(session)
+          }
+          return acc
+        }, [])
+        console.log(`📋 Fetched ${uniqueSessions.length} unique sessions from API`)
+        setSessions(uniqueSessions)
       }
     } catch (error) {
       console.error('Failed to fetch sessions:', error)

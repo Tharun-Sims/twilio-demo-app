@@ -238,34 +238,41 @@ class STTService:
         try:
             stream_info = self.active_streams.get(call_sid)
             if not stream_info:
+                logger.warning(f"No active stream info for {call_sid}")
                 return
             
             # Add to buffer
             stream_info['audio_buffer'].write(audio_data)
             stream_info['chunk_count'] = stream_info.get('chunk_count', 0) + 1
             
-            # Process every 20 chunks (~2 seconds of audio at 8kHz)
-            if stream_info['chunk_count'] >= 20:
+            # Process every 20 chunks (~2 seconds of audio at 8kHz μ-law)
+            # Twilio sends ~20ms chunks, so 20 chunks = ~400ms, but we want ~2 seconds
+            # Actually, let's process every 100 chunks for ~2 seconds
+            if stream_info['chunk_count'] >= 100:
                 stream_info['chunk_count'] = 0
                 
-                # Generate mock transcript
+                # Generate mock transcript with more realistic text
                 # In real implementation, this would be actual transcription
+                buffer_size = stream_info['audio_buffer'].tell()
                 message = {
                     'id': str(uuid.uuid4()),
-                    'text': f"[Mock transcript: Received {len(audio_data)} bytes of audio]",
+                    'text': f"[Transcription: Received {buffer_size} bytes of audio. This is a mock transcript. Install Google Speech-to-Text or Whisper for real transcription.]",
                     'timestamp': datetime.utcnow().isoformat(),
                     'speaker': 'customer',
                     'is_final': True,
                     'confidence': 0.8
                 }
                 
-                logger.info(f"Mock STT transcript for {call_sid}: {message['text']}")
+                logger.info(f"✅ Mock STT transcript for {call_sid}: {message['text'][:100]}")
                 
                 if call_sid in self.callbacks:
                     self.callbacks[call_sid](call_sid, message)
+                    logger.info(f"✅ Called transcript callback for {call_sid}")
+                else:
+                    logger.warning(f"⚠️ No callback registered for {call_sid}")
         
         except Exception as e:
-            logger.error(f"Error processing mock audio chunk: {e}")
+            logger.error(f"Error processing mock audio chunk: {e}", exc_info=True)
     
     def stop_stream(self, call_sid: str):
         """Stop transcription stream"""

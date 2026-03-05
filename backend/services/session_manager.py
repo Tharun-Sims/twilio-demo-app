@@ -19,7 +19,13 @@ class SessionManager:
         self.sessions_list_key = 'sessions:all'
     
     def create_session(self, call_sid: str, from_number: str, to_number: str, agent_id: Optional[str] = None) -> Dict:
-        """Create a new call session"""
+        """Create a new call session (idempotent - won't create duplicate)"""
+        # Check if session already exists (prevent duplicates)
+        existing_session = self.get_session(call_sid)
+        if existing_session:
+            logger.info(f"⚠️ Session {call_sid} already exists, returning existing session (preventing duplicate)")
+            return existing_session
+        
         session = {
             'call_sid': call_sid,
             'from_number': from_number,
@@ -37,34 +43,39 @@ class SessionManager:
         if self.redis:
             try:
                 session_key = f"{self.session_prefix}{call_sid}"
-                self.redis.setex(
-                    session_key,
-                    86400 * 7,  # 7 days TTL
-                    json.dumps(session)
-                )
-                
-                # Add to sessions list
-                self.redis.zadd(
-                    self.sessions_list_key,
-                    {call_sid: datetime.utcnow().timestamp()}
-                )
+                # Use SET with NX (only if not exists) to prevent race conditions
+                if self.redis.set(session_key, json.dumps(session), nx=True, ex=86400 * 7):
+                    # Only add to sessions list if session was actually created (not already existed)
+                    self.redis.zadd(
+                        self.sessions_list_key,
+                        {call_sid: datetime.utcnow().timestamp()}
+                    )
+                    logger.info(f"✅ Created new session: {call_sid}")
+                else:
+                    # Session already exists in Redis (race condition)
+                    logger.warning(f"⚠️ Session {call_sid} already exists in Redis (race condition), fetching existing")
+                    existing_data = self.redis.get(session_key)
+                    if existing_data:
+                        session = json.loads(existing_data)
+                        return session
             except Exception as e:
                 logger.error(f"Error storing session in Redis: {e}")
         else:
             logger.warning("Redis not available - session will not persist")
         
-        # Broadcast session creation (async)
+        # Broadcast session creation (async) - only if this is a new session
         if self.socketio:
             try:
                 # Use asyncio to handle async emit
                 import asyncio
                 
                 async def _emit_session():
-                    # Emit to all clients (new session)
+                    # Emit to all clients (new session) - this is the REAL-TIME WebSocket event
                     await self.socketio.emit('session:new', session)
+                    logger.info(f"✅ Broadcasted 'session:new' event for {call_sid} via WebSocket")
                     # Also emit update to session room
                     await self.socketio.emit('session:update', session, room=call_sid)
-                    logger.info(f"Broadcasted new session: {call_sid}")
+                    logger.info(f"✅ Broadcasted 'session:update' event for {call_sid} via WebSocket")
                 
                 loop = asyncio.get_event_loop()
                 if loop.is_running():
@@ -209,6 +220,19 @@ class SessionManager:
                     asyncio.run(_emit_transcript())
             except Exception as e:
                 logger.error(f"Failed to broadcast transcript message: {e}", exc_info=True)
+        else:
+            # If socketio is None (media stream server), use Redis pub/sub to notify main server
+            if self.redis:
+                try:
+                    import json
+                    transcript_event = {
+                        'call_sid': call_sid,
+                        'message': message
+                    }
+                    self.redis.publish('transcript:message', json.dumps(transcript_event))
+                    logger.debug(f"Published transcript message to Redis for {call_sid}: {message.get('text', '')[:50]}")
+                except Exception as e:
+                    logger.error(f"Failed to publish transcript message to Redis: {e}", exc_info=True)
     
     def add_ai_suggestion(self, call_sid: str, suggestion: Dict):
         """Add an AI suggestion to the session"""

@@ -9,6 +9,37 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- src="https://cdn.jsdelivr.net/gh/Tharun-Sims/Xymphony-Chatbot-embed/dist/chatbot-embed.iife.js?v=10" -->
+    <script
+    nonce="allow_chatbot_flag"
+    src="http://localhost:3001/dist/chatbot-embed.iife.js"
+    ></script>
+    <script nonce="allow_chatbot_flag">
+      Chatbot.init({
+          apiHost: "http://localhost:8081/quote/regulatory",
+          // headers: {
+          //     'X-API-KEY': 'EMAQ-LI2S-G684-33C6',
+          //     'X-XAI-USER': 'xai.admin@smartims.com'
+          // },
+          embedMode: "panel",
+          panelWidth: "30%",      // Customize width
+          // panelPosition: "right",
+          containerId: "chatbot-panel",
+          primaryColor: "#11a8a5",
+          textColor: "#FFFFFF",
+          bubbleColor: "#11a8a5",
+          bubbleTextColor: "#FFFFFF",
+          title: "Insure Assist",
+          subtitle: "Demo Version - Xymphony Agent",
+          welcomeMessage: "Hello! How can I help you today?",
+          placeholderText: "Type your message...",
+          height: "500px",
+          width: "350px",
+          enableAudioRecording: true
+      });
+  </script>
   </body>
 </html>
 
